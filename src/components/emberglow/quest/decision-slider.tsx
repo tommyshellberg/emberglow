@@ -103,6 +103,19 @@ export function isDecisionCommitRelease(x: number): boolean {
   return Math.abs(x) > COMMIT_THRESHOLD * TRAVEL_RADIUS;
 }
 
+/**
+ * Share of the travel radius a sighted label tap nudges the orb: past the
+ * label-active threshold (0.15) so the tapped label lights up, and well
+ * short of the commit point (0.72) so the nudge never reads as a choice.
+ */
+const TAP_NUDGE_RATIO = 0.35;
+const TAP_NUDGE_OUT_MS = 220;
+
+/** Where a sighted label tap nudges the orb, pt from track center. */
+export function tapNudgeOffset(side: -1 | 1): number {
+  return side * TAP_NUDGE_RATIO * TRAVEL_RADIUS;
+}
+
 /** Map a committed side to its index into `choices`. */
 export function decisionCommitIndex(side: -1 | 1, single: boolean): 0 | 1 {
   return single || side === -1 ? 0 : 1;
@@ -432,7 +445,8 @@ export type DecisionSliderProps = {
   onCommit: (index: number) => void;
   /**
    * Eyebrow text override. Omit for the spec defaults ("The path splits" /
-   * "One path remains"); null hides it.
+   * "One path remains"); null hides it — and the label-tap hint, which
+   * replaces the eyebrow, then stays hidden too.
    */
   eyebrow?: string | null;
   /**
@@ -449,12 +463,34 @@ export type DecisionSliderProps = {
 type Side = -1 | 1;
 
 /**
+ * The line above the choices: hidden when the caller passes null; otherwise
+ * the how-to hint once a sighted tap asked for it, else the caller's text or
+ * the spec default.
+ */
+function resolveEyebrowText(
+  eyebrow: string | null | undefined,
+  single: boolean,
+  showTapHint: boolean
+): string | null {
+  if (eyebrow === null) return null;
+  if (showTapHint) {
+    return single ? 'Hold the ember to choose' : 'Drag the ember to choose';
+  }
+  if (eyebrow === undefined) {
+    return single ? 'One path remains' : 'The path splits';
+  }
+  return eyebrow;
+}
+
+/**
  * Story-quest decision control — commit a choice by dragging the obsidian
  * orb toward it (two choices) or holding the orb while a ring fills (single
  * choice). Replaces button CTAs for narrative decisions.
  *
  * With a screen reader active, each choice label is a tappable button that
  * commits directly — the drag is an enhancement, never the only path.
+ * Without one, a label tap never commits: the eyebrow turns into a "drag" /
+ * "hold" hint and (drag mode) the orb leans toward the tapped label.
  *
  * The idle orb carries a subtle resting pulse (ember core, glow, ≤2% scale
  * breathe) — a founder addition beyond the design handoff, which has no
@@ -490,6 +526,7 @@ export function DecisionSlider({
   // commit-once guard (no double commit from a re-drag or a second hold
   // completing during the 650ms settle window).
   const [committedSide, setCommittedSide] = React.useState<Side | null>(null);
+  const [showTapHint, setShowTapHint] = React.useState(false);
   const firedRef = React.useRef(false);
   const mountedRef = React.useRef(true);
   const settleTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(
@@ -794,16 +831,29 @@ export function DecisionSlider({
     };
   });
 
-  const eyebrowText =
-    eyebrow === undefined
-      ? single
-        ? 'One path remains'
-        : 'The path splits'
-      : eyebrow;
+  const eyebrowText = resolveEyebrowText(eyebrow, single, showTapHint);
 
-  const handleAccessibleTap = (index: number) => {
-    if (disabled || !screenReaderEnabled || firedRef.current) return;
+  const handleLabelTap = (index: number) => {
+    if (disabled || firedRef.current) return;
     const side: Side = single || index === 1 ? 1 : -1;
+    if (!screenReaderEnabled) {
+      // A sighted tap never commits — the drag (or hold) keeps the choice
+      // deliberate. It shows how to choose instead: the eyebrow becomes a
+      // hint, and in drag mode the orb leans toward the tapped label and
+      // springs back. Reduced motion skips the lean; the hint still shows.
+      setShowTapHint(true);
+      if (!single && !reduceMotionEnabled) {
+        const ease = Easing.bezier(...easing.emberOut);
+        x.value = withSequence(
+          withTiming(tapNudgeOffset(side), {
+            duration: TAP_NUDGE_OUT_MS,
+            easing: ease,
+          }),
+          withTiming(0, { duration: SETTLE_MS, easing: ease })
+        );
+      }
+      return;
+    }
     if (single) {
       holdProgress.value = 1;
     } else {
@@ -832,7 +882,7 @@ export function DecisionSlider({
         // Post-commit taps are swallowed by the commit-once guard, so tell
         // assistive tech the button is off rather than silently inert.
         accessibilityState={{ disabled: disabled || isCommitted }}
-        onPress={() => handleAccessibleTap(index)}
+        onPress={() => handleLabelTap(index)}
       >
         <Animated.Text style={[styles.label, alignStyle, animatedStyle]}>
           {choices[index]}
