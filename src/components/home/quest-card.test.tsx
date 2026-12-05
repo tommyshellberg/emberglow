@@ -42,6 +42,15 @@ describe('QuestCard (home mode card)', () => {
     expect(style.height).toBe(CARD_HEIGHT);
   });
 
+  it('takes a shorter height from the deck when the screen has less room', () => {
+    render(<QuestCard {...baseProps} height={286} testID="quest-card" />);
+
+    const style = StyleSheet.flatten(
+      screen.getByTestId('quest-card-inner').props.style
+    );
+    expect(style.height).toBe(286);
+  });
+
   it('renders full-opacity art, unlike the shared Emberglow QuestCard which dims to 0.55', () => {
     render(<QuestCard {...baseProps} testID="quest-card" />);
 

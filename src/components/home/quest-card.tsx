@@ -31,6 +31,11 @@ export interface QuestCardProps {
   requiresPremium?: boolean;
   isCompleted?: boolean;
   onRestart?: () => void;
+  /**
+   * Card height, pt. Defaults to CARD_HEIGHT; the Play deck passes less on
+   * short screens so the card stops running under the footer.
+   */
+  height?: number;
   testID?: string;
 }
 
@@ -65,9 +70,10 @@ const PROGRESS_TRACK_HEIGHT = 6;
  * Home deck "mode card" — the full-bleed art card behind the Play screen's
  * card deck (story / custom / cooperative), per the play-screen handoff.
  * Self-contained (not a wrapper around Emberglow's shared `QuestCard`):
- * fixed height, full-opacity art under its own scrim (the shared QuestCard
- * dims art to 0.55, which reads as murky over a deliberately painted hero
- * image), a mode-storyline eyebrow, and a linear story-progress bar.
+ * fixed height (the deck shrinks it on short screens), full-opacity art
+ * under its own scrim (the shared QuestCard dims art to 0.55, which reads as
+ * murky over a deliberately painted hero image), a mode-storyline eyebrow,
+ * and a linear story-progress bar.
  */
 export default function QuestCard({
   mode,
@@ -81,6 +87,7 @@ export default function QuestCard({
   requiresPremium = false,
   isCompleted = false,
   onRestart,
+  height = CARD_HEIGHT,
   testID,
 }: QuestCardProps) {
   const cardTitle = isCompleted ? 'Quest complete' : title;
@@ -94,7 +101,10 @@ export default function QuestCard({
     // wrapper and the border/art-clipping on the inner view (same split as
     // emberglow/quest/quest-card.tsx).
     <View style={styles.cardShadow} testID={testID}>
-      <View style={styles.card} testID={testID ? `${testID}-inner` : undefined}>
+      <View
+        style={[styles.card, { height }]}
+        testID={testID ? `${testID}-inner` : undefined}
+      >
         <Image
           source={imageMap[mode]}
           contentFit="cover"
@@ -132,9 +142,7 @@ export default function QuestCard({
           {mode !== 'holdout' && (
             <Text style={styles.meta}>{`${duration} min · ${xp} XP`}</Text>
           )}
-          {mode === 'holdout' && (
-            <Text style={styles.meta}>{'3 XP/min'}</Text>
-          )}
+          {mode === 'holdout' && <Text style={styles.meta}>{'3 XP/min'}</Text>}
           <Text style={styles.description} numberOfLines={3}>
             {cardDescription}
           </Text>
@@ -179,7 +187,6 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface.raised,
   },
   card: {
-    height: CARD_HEIGHT,
     borderRadius: radii.lg,
     borderWidth: 1,
     borderColor: colors.border.hairline,
