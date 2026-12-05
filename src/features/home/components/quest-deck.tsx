@@ -6,7 +6,14 @@ import {
   Users,
 } from 'lucide-react-native';
 import * as React from 'react';
-import { PanResponder, Pressable, StyleSheet, Text, View } from 'react-native';
+import {
+  type LayoutChangeEvent,
+  PanResponder,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import Animated, {
   Easing,
   interpolate,
@@ -25,6 +32,7 @@ import {
   DECK_REARMOST_OPACITY,
   DECK_SCALE_STEP,
   DECK_SWIPE_THRESHOLD,
+  MIN_CARD_HEIGHT,
 } from '@/features/home/constants/home-constants';
 import { colors, easing, fontFamily, palette, withAlpha } from '@/theme';
 
@@ -65,6 +73,32 @@ const MODE_META: Record<
 const CARD_TOP = DECK_HEIGHT - CARD_HEIGHT;
 
 /**
+ * Front-card height for the vertical space the deck is given: the full
+ * CARD_HEIGHT when it fits above the back cards' peek room, otherwise
+ * whatever is left, but never below MIN_CARD_HEIGHT.
+ */
+export function deckCardHeight(availableHeight: number): number {
+  return Math.max(
+    MIN_CARD_HEIGHT,
+    Math.min(CARD_HEIGHT, availableHeight - CARD_TOP)
+  );
+}
+
+/**
+ * translateY for a deck card `order` steps back. RN scales from the view's
+ * own center, not a top-center pivot like the web reference's
+ * `transform-origin: top center` — the second term corrects for that so the
+ * card still peeks up from a fixed top edge instead of shrinking
+ * symmetrically around its middle. The correction depends on the card's
+ * height, which the deck now sizes to the screen.
+ */
+export function deckCardOffsetY(order: number, cardHeight: number): number {
+  'worklet';
+  const scale = 1 - order * DECK_SCALE_STEP;
+  return -DECK_PEEK_OFFSET * order - (cardHeight * (1 - scale)) / 2;
+}
+
+/**
  * The Play screen's stacked mode deck (story / custom / co-op / hold out)
  * — a
  * card-deck picker per the play-screen handoff, replacing a horizontal
@@ -85,6 +119,12 @@ export function QuestDeck({ data, activeIndex, onAdvance }: QuestDeckProps) {
   const total = data.length;
   const nextItem = data[(activeIndex + 1) % total];
   const nextLabel = nextItem ? MODE_META[nextItem.mode].label : '';
+
+  // Full size until the first layout pass reports how much room there is.
+  const [cardHeight, setCardHeight] = React.useState(CARD_HEIGHT);
+  const handleLayout = (event: LayoutChangeEvent) => {
+    setCardHeight(deckCardHeight(event.nativeEvent.layout.height));
+  };
 
   // `PanResponder.create` below runs once, at mount, so anything its handlers
   // close over is frozen at that moment. `onAdvance` is not stable: the caller
@@ -115,9 +155,15 @@ export function QuestDeck({ data, activeIndex, onAdvance }: QuestDeckProps) {
   ).current;
 
   return (
-    <View style={styles.wrapper}>
+    // Fills the space the screen leaves between header and footer, so its
+    // measured height is what the deck may use; the deck centers inside it.
+    <View
+      style={styles.wrapper}
+      testID="quest-deck-area"
+      onLayout={handleLayout}
+    >
       <View
-        style={styles.deck}
+        style={{ height: cardHeight + CARD_TOP }}
         testID="quest-deck"
         {...panResponder.panHandlers}
       >
@@ -129,6 +175,7 @@ export function QuestDeck({ data, activeIndex, onAdvance }: QuestDeckProps) {
               item={item}
               order={order}
               total={total}
+              cardHeight={cardHeight}
               onAdvance={() => onAdvance(1)}
             />
           );
@@ -142,11 +189,13 @@ function DeckCard({
   item,
   order,
   total,
+  cardHeight,
   onAdvance,
 }: {
   item: QuestDeckItem;
   order: number;
   total: number;
+  cardHeight: number;
   onAdvance: () => void;
 }) {
   const orderValue = useSharedValue(order);
@@ -161,15 +210,11 @@ function DeckCard({
   const animatedStyle = useAnimatedStyle(() => {
     const o = orderValue.value;
     const scale = 1 - o * DECK_SCALE_STEP;
-    // RN scales from the view's own center, not a top-center pivot like the
-    // web reference's `transform-origin: top center` — this extra
-    // translateY corrects for that so the card still peeks up from a fixed
-    // top edge instead of shrinking symmetrically around its middle. The
-    // translate must come FIRST in the transform array: a later transform
-    // operates in the earlier one's coordinate space, so translating after
-    // the scale would shrink the offset by the scale factor and leave the
-    // rearmost card ~5pt short of its full peek.
-    const translateY = -DECK_PEEK_OFFSET * o - (CARD_HEIGHT * (1 - scale)) / 2;
+    // The translate must come FIRST in the transform array: a later
+    // transform operates in the earlier one's coordinate space, so
+    // translating after the scale would shrink the offset by the scale
+    // factor and leave the rearmost card ~5pt short of its full peek.
+    const translateY = deckCardOffsetY(o, cardHeight);
     // Only the rearmost card dims (0.55); every other order stays fully
     // opaque, including mid-stack peekers on decks deeper than 3.
     const opacity =
@@ -188,9 +233,17 @@ function DeckCard({
 
   const meta = MODE_META[item.mode];
   const isFront = order === 0;
+  // One id per mode, so a flow can read which card is front instead of
+  // counting swipes. `cooperative` is the only mode whose name differs
+  // from the anchor the e2e suite uses — it names that card `coop` — so
+  // spell it out rather than deriving an id that reads `…-cooperative`.
+  const slotTestID =
+    item.mode === 'cooperative' ? 'deck-card-coop' : `deck-card-${item.mode}`;
 
   const card = (
     <QuestCard
+      testID={`${slotTestID}-card`}
+      height={cardHeight}
       mode={item.mode}
       title={item.title}
       subtitle={item.subtitle}
@@ -207,15 +260,7 @@ function DeckCard({
 
   return (
     <Animated.View
-      // One id per mode, so a flow can read which card is front instead of
-      // counting swipes. `cooperative` is the only mode whose name differs
-      // from the anchor the e2e suite uses — it names that card `coop` — so
-      // spell it out rather than deriving an id that reads `…-cooperative`.
-      testID={
-        item.mode === 'cooperative'
-          ? 'deck-card-coop'
-          : `deck-card-${item.mode}`
-      }
+      testID={slotTestID}
       style={[styles.cardSlot, animatedStyle, { zIndex: total - order }]}
     >
       {isFront ? (
@@ -239,11 +284,10 @@ function DeckCard({
 
 const styles = StyleSheet.create({
   wrapper: {
+    flex: 1,
+    justifyContent: 'center',
     width: CARD_WIDTH,
     alignSelf: 'center',
-  },
-  deck: {
-    height: DECK_HEIGHT,
   },
   cardSlot: {
     position: 'absolute',

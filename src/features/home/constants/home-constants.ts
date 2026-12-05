@@ -18,6 +18,10 @@ export const CARD_WIDTH = screenWidth - DECK_SIDE_PADDING * 2;
 // deck container itself is taller (DECK_HEIGHT) so the back cards can
 // peek above the front card's top edge ("The deck mechanic").
 export const CARD_HEIGHT = 380;
+// Short screens shrink the card toward this floor rather than letting it run
+// under the footer. 280pt still fits the tallest content — a two-line title,
+// three-line description and progress bar — below the 52pt restart button.
+export const MIN_CARD_HEIGHT = 280;
 
 // Deck peek/scale/opacity mechanics ("The deck mechanic" in the handoff).
 // Peek widened from the handoff's 16pt: each back card's label strip

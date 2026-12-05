@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { AccessibilityInfo, StyleSheet } from 'react-native';
+import * as Reanimated from 'react-native-reanimated';
 
 import { act, fireEvent, render, screen } from '@/lib/test-utils';
 import { palette, withAlpha } from '@/theme';
@@ -10,6 +11,7 @@ import {
   holdMilestonesCrossed,
   isDecisionCommitRelease,
   restingPulseBoost,
+  tapNudgeOffset,
 } from './decision-slider';
 
 // The repo's root __mocks__/react-native-gesture-handler.ts (real public
@@ -340,6 +342,123 @@ describe('DecisionSlider — screen-reader tap commit', () => {
   });
 });
 
+// A sighted player who taps a choice instead of dragging got no response at
+// all — a user report read it as "I can't click on anything". The tap still
+// never commits (the drag keeps the choice deliberate), but it now swaps the
+// eyebrow for a hint that says how to choose.
+describe('DecisionSlider — label tap hint (no screen reader)', () => {
+  it('swaps the eyebrow for a drag hint when a choice label is tapped', async () => {
+    render(<DecisionSlider choices={TWO_CHOICES} onCommit={jest.fn()} />);
+    await flushMountEffects();
+
+    fireEvent.press(screen.getByRole('button', { name: TWO_CHOICES[1] }));
+
+    expect(screen.getByText('Drag the ember to choose')).toBeOnTheScreen();
+    expect(screen.queryByText('The path splits')).not.toBeOnTheScreen();
+  });
+
+  it('shows a hold hint, not a drag hint, on a single-choice slider', async () => {
+    render(<DecisionSlider choices={ONE_CHOICE} onCommit={jest.fn()} />);
+    await flushMountEffects();
+
+    fireEvent.press(screen.getByRole('button', { name: ONE_CHOICE[0] }));
+
+    expect(screen.getByText('Hold the ember to choose')).toBeOnTheScreen();
+    expect(screen.queryByText('One path remains')).not.toBeOnTheScreen();
+  });
+
+  it('keeps a hidden eyebrow hidden — the screen owns its own hint there', async () => {
+    render(
+      <DecisionSlider
+        choices={ONE_CHOICE}
+        eyebrow={null}
+        onCommit={jest.fn()}
+      />
+    );
+    await flushMountEffects();
+
+    fireEvent.press(screen.getByRole('button', { name: ONE_CHOICE[0] }));
+
+    expect(
+      screen.queryByText('Hold the ember to choose')
+    ).not.toBeOnTheScreen();
+  });
+
+  it('shows no hint on a disabled slider — there is nothing to drag', async () => {
+    render(
+      <DecisionSlider choices={TWO_CHOICES} disabled onCommit={jest.fn()} />
+    );
+    await flushMountEffects();
+
+    fireEvent.press(screen.getByRole('button', { name: TWO_CHOICES[0] }));
+
+    expect(screen.getByText('The path splits')).toBeOnTheScreen();
+    expect(
+      screen.queryByText('Drag the ember to choose')
+    ).not.toBeOnTheScreen();
+  });
+
+  // The jest reanimated mock renders no animated styles, so the orb's
+  // position can't be read back. The nudge is watched at the call instead:
+  // the mock's withTiming returns its target, so a lean-and-return reaches
+  // withSequence as (lean target, 0).
+  it('leans the orb toward the tapped label, then back to the middle', async () => {
+    const sequence = jest.spyOn(Reanimated, 'withSequence');
+    render(<DecisionSlider choices={TWO_CHOICES} onCommit={jest.fn()} />);
+    await flushMountEffects();
+
+    fireEvent.press(screen.getByRole('button', { name: TWO_CHOICES[0] }));
+    expect(sequence).toHaveBeenCalledWith(tapNudgeOffset(-1), 0);
+
+    fireEvent.press(screen.getByRole('button', { name: TWO_CHOICES[1] }));
+    expect(sequence).toHaveBeenCalledWith(tapNudgeOffset(1), 0);
+  });
+
+  it('keeps the orb still under reduced motion, but still shows the hint', async () => {
+    mockAccessibility({ reduceMotion: true });
+    render(<DecisionSlider choices={TWO_CHOICES} onCommit={jest.fn()} />);
+    await flushMountEffects();
+    // Watch only from here: the first render starts the idle pulse (also a
+    // withSequence) before the reduced-motion setting has resolved.
+    const sequence = jest.spyOn(Reanimated, 'withSequence');
+
+    fireEvent.press(screen.getByRole('button', { name: TWO_CHOICES[0] }));
+
+    expect(sequence).not.toHaveBeenCalled();
+    expect(screen.getByText('Drag the ember to choose')).toBeOnTheScreen();
+  });
+
+  it('does not lean the orb on a single-choice slider (it is held, not dragged)', async () => {
+    const sequence = jest.spyOn(Reanimated, 'withSequence');
+    render(<DecisionSlider choices={ONE_CHOICE} onCommit={jest.fn()} />);
+    await flushMountEffects();
+
+    fireEvent.press(screen.getByRole('button', { name: ONE_CHOICE[0] }));
+
+    expect(sequence).not.toHaveBeenCalledWith(tapNudgeOffset(1), 0);
+  });
+
+  it('shows no hint once a choice is committed', async () => {
+    render(<DecisionSlider choices={TWO_CHOICES} onCommit={jest.fn()} />);
+    await flushMountEffects();
+    simulatePan({ translationX: COMMIT_DISTANCE + 1, success: true });
+
+    fireEvent.press(screen.getByRole('button', { name: TWO_CHOICES[0] }));
+
+    expect(screen.getByText('The path splits')).toBeOnTheScreen();
+  });
+
+  it('shows no hint with a screen reader on — the tap commits instead', async () => {
+    mockAccessibility({ screenReader: true });
+    render(<DecisionSlider choices={TWO_CHOICES} onCommit={jest.fn()} />);
+    await flushMountEffects();
+
+    fireEvent.press(screen.getByRole('button', { name: TWO_CHOICES[0] }));
+
+    expect(screen.getByText('The path splits')).toBeOnTheScreen();
+  });
+});
+
 describe('DecisionSlider — disabled', () => {
   it('blocks the screen-reader tap commit path', async () => {
     mockAccessibility({ screenReader: true });
@@ -499,6 +618,25 @@ describe('isDecisionCommitRelease', () => {
     expect(isDecisionCommitRelease(COMMIT_DISTANCE + 0.01)).toBe(true);
     expect(isDecisionCommitRelease(-COMMIT_DISTANCE)).toBe(false);
     expect(isDecisionCommitRelease(-(COMMIT_DISTANCE + 0.01))).toBe(true);
+  });
+});
+
+describe('tapNudgeOffset', () => {
+  // 0.15 · R: past this the nearer label turns Sandy (README).
+  const LABEL_ACTIVE_DISTANCE = 0.15 * 118;
+
+  it('moves the orb toward the tapped side', () => {
+    expect(tapNudgeOffset(-1)).toBeLessThan(0);
+    expect(tapNudgeOffset(1)).toBeGreaterThan(0);
+  });
+
+  it('goes far enough to light up the tapped label', () => {
+    expect(Math.abs(tapNudgeOffset(1))).toBeGreaterThan(LABEL_ACTIVE_DISTANCE);
+  });
+
+  it('stops short of the commit point, so a nudge never looks like a choice', () => {
+    expect(isDecisionCommitRelease(tapNudgeOffset(1))).toBe(false);
+    expect(isDecisionCommitRelease(tapNudgeOffset(-1))).toBe(false);
   });
 });
 
