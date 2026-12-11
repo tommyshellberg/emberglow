@@ -1,7 +1,7 @@
 import React from 'react';
 
 import { prepareFirstQuestTimer } from '@/lib/onboarding/prepare-first-quest-timer';
-import { fireEvent, render, screen } from '@/lib/test-utils';
+import { act, fireEvent, render, screen } from '@/lib/test-utils';
 
 import FirstQuestScreen from './first-quest';
 
@@ -125,14 +125,18 @@ describe('FirstQuestScreen starting the first quest', () => {
     );
   });
 
-  it('leaves the success event to the timer helper', () => {
+  it('leaves the success event to the timer helper', async () => {
     render(<FirstQuestScreen />);
 
     fireEvent.press(screen.getByTestId('wake-up-button'));
+    // Let the screen's code after the awaited helper run.
+    await act(async () => {});
 
-    expect(mockCapture).not.toHaveBeenCalledWith(
-      'onboarding_success_start_first_quest'
-    );
+    expect(mockCapture.mock.calls.map(([event]) => event)).toEqual([
+      'onboarding_open_first_quest_screen',
+      'onboarding_trigger_start_first_quest',
+      'onboarding_prepare_first_quest',
+    ]);
   });
 
   it('sends the timer helper events to analytics', () => {
