@@ -18,8 +18,8 @@ import { AVAILABLE_QUESTS } from '@/app/data/quests';
 import { DecisionSlider, EyebrowLabel } from '@/components/emberglow';
 import { EmberProgress } from '@/components/onboarding/ember-progress';
 import { BackgroundImage, FocusAwareStatusBar } from '@/components/ui';
+import { prepareFirstQuestTimer } from '@/lib/onboarding/prepare-first-quest-timer';
 import { audioCacheService } from '@/lib/services/audio-cache.service';
-import QuestTimer from '@/lib/services/quest-timer';
 import { useCharacterStore } from '@/store/character-store';
 import { useQuestStore } from '@/store/quest-store';
 import type { StoryQuestTemplate } from '@/store/types';
@@ -262,14 +262,10 @@ export default function FirstQuestScreen() {
         posthog.capture('onboarding_prepare_first_quest');
         prepareQuest(clientQuest);
 
-        // Prepare the quest timer - wrap in try/catch to prevent errors
-        try {
-          await QuestTimer.prepareQuest(clientQuest);
-          posthog.capture('onboarding_success_start_first_quest');
-        } catch (error) {
-          console.error('Error preparing quest timer:', error);
-          // Continue with navigation even if timer setup fails
-        }
+        // Reports its own success, failure, or stall. Never throws.
+        await prepareFirstQuestTimer(clientQuest, (event, properties) =>
+          posthog.capture(event, properties)
+        );
 
         // Router will automatically navigate to pending-quest via the useEffect above
       } else {
