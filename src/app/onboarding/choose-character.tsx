@@ -1,3 +1,4 @@
+import axios from 'axios';
 import { useAudioPlayer } from 'expo-audio';
 import { LinearGradient } from 'expo-linear-gradient';
 import { usePostHog } from 'posthog-react-native';
@@ -68,6 +69,44 @@ const NAME_HINT = `Letters and numbers, ${NAME_MIN_LENGTH}–${NAME_MAX_LENGTH} 
 function isValidName(value: string): boolean {
   const trimmed = value.trim();
   return trimmed.length >= NAME_MIN_LENGTH && trimmed.length <= NAME_MAX_LENGTH;
+}
+
+type CreateErrorKind =
+  | 'offline'
+  | 'timeout'
+  | 'rate_limited'
+  | 'server'
+  | 'unknown';
+
+/**
+ * Sorts a failed create request by the fields axios sets, not by its message
+ * text. `code` and `status` are null when there is none, so both are always
+ * present on the analytics event.
+ */
+function classifyCreateError(error: unknown): {
+  kind: CreateErrorKind;
+  code: string | null;
+  status: number | null;
+} {
+  if (!axios.isAxiosError(error)) {
+    return { kind: 'unknown', code: null, status: null };
+  }
+
+  const code = error.code ?? null;
+  const status = error.response?.status ?? null;
+  let kind: CreateErrorKind = 'unknown';
+
+  if (status === 429) {
+    kind = 'rate_limited';
+  } else if (status !== null && status >= 500) {
+    kind = 'server';
+  } else if (code === 'ECONNABORTED' || code === 'ETIMEDOUT') {
+    kind = 'timeout';
+  } else if (status === null && code === 'ERR_NETWORK') {
+    kind = 'offline';
+  }
+
+  return { kind, code, status };
 }
 
 // Get screen dimensions and define card dimensions
@@ -551,28 +590,38 @@ export default function ChooseCharacterScreen() {
           .setCurrentStep(OnboardingStep.VIEWING_INTRO);
       } else {
         // For all other errors, don't proceed and show error to user
+        const { kind, code, status } = classifyCreateError(error);
         posthog.capture('onboarding_create_provisional_user_error', {
           error: errorMessage,
+          kind,
+          code,
+          status,
         });
 
         // Reset character store since we couldn't create provisional account
         useCharacterStore.getState().resetCharacter();
 
         // Show user-friendly error message
-        if (
-          errorMessage.includes('network') ||
-          errorMessage.includes('fetch')
-        ) {
-          setError(
-            'Network error. Please check your connection and try again.'
-          );
-        } else if (
-          errorMessage.includes('server') ||
-          errorMessage.includes('500')
-        ) {
-          setError('Server error. Please try again in a moment.');
-        } else {
-          setError('Failed to create account. Please try again.');
+        switch (kind) {
+          case 'offline':
+            setError(
+              'You seem to be offline. Check your connection and try again.'
+            );
+            break;
+          case 'timeout':
+          case 'server':
+            setError(
+              'Our server is slow right now. Please try again in a minute.'
+            );
+            break;
+          case 'rate_limited':
+            setError(
+              'Too many tries. Please wait a few minutes, then try again.'
+            );
+            break;
+          case 'unknown':
+            setError('Failed to create account. Please try again.');
+            break;
         }
       }
     } finally {

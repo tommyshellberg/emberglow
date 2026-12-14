@@ -12,6 +12,28 @@ import { useCharacterStore } from '@/store/character-store';
 import { useSettingsStore } from '@/store/settings-store';
 import CHARACTERS from '@/app/data/characters';
 
+// The root __mocks__/axios.ts has no AxiosError class. Take the real one so
+// errors have exactly the shape the app gets at runtime.
+const { AxiosError } = jest.requireActual<typeof import('axios')>('axios');
+
+// What axios rejects with when the server answers with an error status.
+const httpError = (status: number, code: string) =>
+  new AxiosError(
+    `Request failed with status code ${status}`,
+    code,
+    undefined,
+    {},
+    { status, statusText: '', data: {}, headers: {}, config: {} as any }
+  );
+
+const OFFLINE_MESSAGE =
+  'You seem to be offline. Check your connection and try again.';
+const SLOW_SERVER_MESSAGE =
+  'Our server is slow right now. Please try again in a minute.';
+const RATE_LIMITED_MESSAGE =
+  'Too many tries. Please wait a few minutes, then try again.';
+const UNKNOWN_MESSAGE = 'Failed to create account. Please try again.';
+
 // Mock createProvisionalUser so we can simulate both success and failure.
 jest.mock('@/lib/services/user', () => ({
   createProvisionalUser: jest.fn(),
@@ -38,11 +60,10 @@ jest.mock('@/components/ui/focus-aware-status-bar', () => ({
   FocusAwareStatusBar: () => null,
 }));
 
-// Mock posthog
+// Mock posthog. One shared client so tests can read what was captured.
+const mockPostHog = { capture: jest.fn() };
 jest.mock('posthog-react-native', () => ({
-  usePostHog: () => ({
-    capture: jest.fn(),
-  }),
+  usePostHog: () => mockPostHog,
 }));
 
 // Mock the characters data. Only two entries (the real CHARACTERS order is
@@ -107,6 +128,7 @@ describe('ChooseCharacterScreen', () => {
     (getAccessToken as jest.Mock).mockReset().mockReturnValue(null);
     mockCharacterStore.createCharacter.mockClear();
     mockCharacterStore.resetCharacter.mockClear();
+    mockPostHog.capture.mockClear();
     __resetAudioMock();
     // Without this, a test that sets onboardingSoundEnabled: false would leak
     // that value into every later test in the file (assertion-hygiene rule 3
@@ -362,67 +384,40 @@ describe('ChooseCharacterScreen', () => {
     expect(mockCharacterStore.resetCharacter).not.toHaveBeenCalled();
   });
 
-  it('should handle general API failure and not navigate', async () => {
-    // Set up the mock to reject with a general error
-    (createProvisionalUser as jest.Mock).mockRejectedValue(
-      new Error('network error')
-    );
+  it.each`
+    name                    | failure                                                          | kind              | code                  | status  | message
+    ${'no connection'}      | ${new AxiosError('Network Error', 'ERR_NETWORK')}                | ${'offline'}      | ${'ERR_NETWORK'}      | ${null} | ${OFFLINE_MESSAGE}
+    ${'aborted request'}    | ${new AxiosError('timeout of 30000ms exceeded', 'ECONNABORTED')} | ${'timeout'}      | ${'ECONNABORTED'}     | ${null} | ${SLOW_SERVER_MESSAGE}
+    ${'timed out request'}  | ${new AxiosError('timeout of 30000ms exceeded', 'ETIMEDOUT')}    | ${'timeout'}      | ${'ETIMEDOUT'}        | ${null} | ${SLOW_SERVER_MESSAGE}
+    ${'HTTP 429'}           | ${httpError(429, 'ERR_BAD_REQUEST')}                             | ${'rate_limited'} | ${'ERR_BAD_REQUEST'}  | ${429}  | ${RATE_LIMITED_MESSAGE}
+    ${'HTTP 500'}           | ${httpError(500, 'ERR_BAD_RESPONSE')}                            | ${'server'}       | ${'ERR_BAD_RESPONSE'} | ${500}  | ${SLOW_SERVER_MESSAGE}
+    ${'HTTP 504'}           | ${httpError(504, 'ERR_BAD_RESPONSE')}                            | ${'server'}       | ${'ERR_BAD_RESPONSE'} | ${504}  | ${SLOW_SERVER_MESSAGE}
+    ${'HTTP 499'}           | ${httpError(499, 'ERR_BAD_REQUEST')}                             | ${'unknown'}      | ${'ERR_BAD_REQUEST'}  | ${499}  | ${UNKNOWN_MESSAGE}
+    ${'answered request'}   | ${httpError(400, 'ERR_NETWORK')}                                 | ${'unknown'}      | ${'ERR_NETWORK'}      | ${400}  | ${UNKNOWN_MESSAGE}
+    ${'other axios code'}   | ${new AxiosError('canceled', 'ERR_CANCELED')}                    | ${'unknown'}      | ${'ERR_CANCELED'}     | ${null} | ${UNKNOWN_MESSAGE}
+    ${'no axios code'}      | ${new AxiosError('something odd')}                               | ${'unknown'}      | ${null}               | ${null} | ${UNKNOWN_MESSAGE}
+    ${'not an axios error'} | ${Object.assign(new Error('boom'), { code: 'ECONNABORTED' })}    | ${'unknown'}      | ${null}               | ${null} | ${UNKNOWN_MESSAGE}
+  `(
+    'stays on the screen and reports $kind for $name',
+    async ({ failure, kind, code, status, message }) => {
+      (createProvisionalUser as jest.Mock).mockRejectedValue(failure);
+      const { getByText } = await goToCharacterSelectionStep();
 
-    const { getByPlaceholderText, getByText, queryByText } = render(
-      <ChooseCharacterScreen />
-    );
+      await act(async () => {
+        fireEvent.press(getByText('Create character'));
+      });
 
-    // Step 1: Enter name
-    const input = getByPlaceholderText('e.g. Rowan');
-    fireEvent.changeText(input, 'Gandalf');
-
-    // Flush debounce.
-    act(() => {
-      jest.advanceTimersByTime(500);
-    });
-
-    // Click Continue to go to character selection
-    fireEvent.press(getByText('Continue'));
-
-    // Step 2: Try to create character
-    const createButton = getByText('Create character');
-
-    // We need to handle promise rejection manually in tests
-    await act(async () => {
-      fireEvent.press(createButton);
-      // Flush promises
-      await Promise.resolve();
-      // Advance any timers that may be used internally
-      jest.runAllTimers();
-    });
-
-    // Verify the API was called
-    expect(createProvisionalUser).toHaveBeenCalledWith({
-      type: 'alchemist',
-      name: 'Gandalf',
-    });
-
-    // Should create character locally first
-    expect(mockCharacterStore.createCharacter).toHaveBeenCalledWith(
-      'alchemist',
-      'Gandalf'
-    );
-
-    // Should reset character store due to failure
-    expect(mockCharacterStore.resetCharacter).toHaveBeenCalled();
-
-    // Should NOT proceed to next step
-    expect(useOnboardingStore.getState().setCurrentStep).not.toHaveBeenCalled();
-
-    // Should show error message
-    await waitFor(() => {
+      expect(getByText(message)).toBeTruthy();
+      expect(mockPostHog.capture).toHaveBeenCalledWith(
+        'onboarding_create_provisional_user_error',
+        { error: failure.message, kind, code, status }
+      );
+      expect(mockCharacterStore.resetCharacter).toHaveBeenCalled();
       expect(
-        queryByText(
-          /Network error. Please check your connection and try again./
-        )
-      ).toBeTruthy();
-    });
-  });
+        useOnboardingStore.getState().setCurrentStep
+      ).not.toHaveBeenCalled();
+    }
+  );
 
   it('should show loading state during creation', async () => {
     // Set up a promise that we can control
