@@ -27,12 +27,14 @@ const httpError = (status: number, code: string) =>
   );
 
 const OFFLINE_MESSAGE =
-  'You seem to be offline. Check your connection and try again.';
-const SLOW_SERVER_MESSAGE =
-  'Our server is slow right now. Please try again in a minute.';
+  "We can't reach our server. Check your connection and try again.";
+const TIMEOUT_MESSAGE =
+  'This is taking too long. Check your connection and try again in a minute.';
+const SERVER_MESSAGE =
+  'Something went wrong on our end. Please try again in a minute.';
 const RATE_LIMITED_MESSAGE =
   'Too many tries. Please wait a few minutes, then try again.';
-const UNKNOWN_MESSAGE = 'Failed to create account. Please try again.';
+const UNKNOWN_MESSAGE = "Couldn't save your character. Please try again.";
 
 // Mock createProvisionalUser so we can simulate both success and failure.
 jest.mock('@/lib/services/user', () => ({
@@ -387,11 +389,11 @@ describe('ChooseCharacterScreen', () => {
   it.each`
     name                    | failure                                                          | kind              | code                  | status  | message
     ${'no connection'}      | ${new AxiosError('Network Error', 'ERR_NETWORK')}                | ${'offline'}      | ${'ERR_NETWORK'}      | ${null} | ${OFFLINE_MESSAGE}
-    ${'aborted request'}    | ${new AxiosError('timeout of 30000ms exceeded', 'ECONNABORTED')} | ${'timeout'}      | ${'ECONNABORTED'}     | ${null} | ${SLOW_SERVER_MESSAGE}
-    ${'timed out request'}  | ${new AxiosError('timeout of 30000ms exceeded', 'ETIMEDOUT')}    | ${'timeout'}      | ${'ETIMEDOUT'}        | ${null} | ${SLOW_SERVER_MESSAGE}
+    ${'aborted request'}    | ${new AxiosError('timeout of 30000ms exceeded', 'ECONNABORTED')} | ${'timeout'}      | ${'ECONNABORTED'}     | ${null} | ${TIMEOUT_MESSAGE}
+    ${'timed out request'}  | ${new AxiosError('timeout of 30000ms exceeded', 'ETIMEDOUT')}    | ${'timeout'}      | ${'ETIMEDOUT'}        | ${null} | ${TIMEOUT_MESSAGE}
     ${'HTTP 429'}           | ${httpError(429, 'ERR_BAD_REQUEST')}                             | ${'rate_limited'} | ${'ERR_BAD_REQUEST'}  | ${429}  | ${RATE_LIMITED_MESSAGE}
-    ${'HTTP 500'}           | ${httpError(500, 'ERR_BAD_RESPONSE')}                            | ${'server'}       | ${'ERR_BAD_RESPONSE'} | ${500}  | ${SLOW_SERVER_MESSAGE}
-    ${'HTTP 504'}           | ${httpError(504, 'ERR_BAD_RESPONSE')}                            | ${'server'}       | ${'ERR_BAD_RESPONSE'} | ${504}  | ${SLOW_SERVER_MESSAGE}
+    ${'HTTP 500'}           | ${httpError(500, 'ERR_BAD_RESPONSE')}                            | ${'server'}       | ${'ERR_BAD_RESPONSE'} | ${500}  | ${SERVER_MESSAGE}
+    ${'HTTP 504'}           | ${httpError(504, 'ERR_BAD_RESPONSE')}                            | ${'server'}       | ${'ERR_BAD_RESPONSE'} | ${504}  | ${SERVER_MESSAGE}
     ${'HTTP 499'}           | ${httpError(499, 'ERR_BAD_REQUEST')}                             | ${'unknown'}      | ${'ERR_BAD_REQUEST'}  | ${499}  | ${UNKNOWN_MESSAGE}
     ${'answered request'}   | ${httpError(400, 'ERR_NETWORK')}                                 | ${'unknown'}      | ${'ERR_NETWORK'}      | ${400}  | ${UNKNOWN_MESSAGE}
     ${'other axios code'}   | ${new AxiosError('canceled', 'ERR_CANCELED')}                    | ${'unknown'}      | ${'ERR_CANCELED'}     | ${null} | ${UNKNOWN_MESSAGE}

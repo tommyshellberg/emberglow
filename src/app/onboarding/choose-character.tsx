@@ -605,13 +605,17 @@ export default function ChooseCharacterScreen() {
         switch (kind) {
           case 'offline':
             setError(
-              'You seem to be offline. Check your connection and try again.'
+              "We can't reach our server. Check your connection and try again."
             );
             break;
           case 'timeout':
+            setError(
+              'This is taking too long. Check your connection and try again in a minute.'
+            );
+            break;
           case 'server':
             setError(
-              'Our server is slow right now. Please try again in a minute.'
+              'Something went wrong on our end. Please try again in a minute.'
             );
             break;
           case 'rate_limited':
@@ -620,7 +624,7 @@ export default function ChooseCharacterScreen() {
             );
             break;
           case 'unknown':
-            setError('Failed to create account. Please try again.');
+            setError("Couldn't save your character. Please try again.");
             break;
         }
       }
