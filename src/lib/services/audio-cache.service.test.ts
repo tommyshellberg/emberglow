@@ -83,6 +83,7 @@ jest.mock('@/lib/storage', () => ({
 import { Directory, File } from 'expo-file-system';
 
 import { posthogClient } from '@/lib/posthog';
+import { getItem, setItem } from '@/lib/storage';
 
 import { audioCacheService } from './audio-cache.service';
 
@@ -419,7 +420,13 @@ describe('audio-cache.service', () => {
 
       expect(posthogClient.capture).toHaveBeenCalledWith(
         'narration_voice_fallback',
-        { path: FEMALE }
+        {
+          path: FEMALE,
+          requested_voice: 'female',
+          fallback_voice: 'male',
+          failure_reason: 'unknown',
+          quest_id: 'quest-1',
+        }
       );
     });
 
@@ -429,6 +436,217 @@ describe('audio-cache.service', () => {
       const result = await audioCacheService.getAudioSource(FEMALE, MALE);
 
       expect(result).toBeNull();
+    });
+  });
+
+  describe('remembering a missing female file', () => {
+    const FEMALE = 'storylines/vaedros/quest-5a-female.mp3';
+    const MALE = 'storylines/vaedros/quest-5a.mp3';
+    const MALE_URI = `${CACHE_DIR}storylines_vaedros_quest_5a_mp3.mp3`;
+    const DAY = 24 * 60 * 60 * 1000;
+
+    let warnSpy: jest.SpyInstance;
+    let logSpy: jest.SpyInstance;
+
+    beforeEach(() => {
+      warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
+    });
+
+    afterEach(() => {
+      warnSpy.mockRestore();
+      logSpy.mockRestore();
+      jest.useRealTimers();
+    });
+
+    const httpError = (status: number) =>
+      Object.assign(new Error(`Request failed with status code ${status}`), {
+        code: 'ERR_BAD_REQUEST',
+        response: { status },
+      });
+    const networkError = () =>
+      Object.assign(new Error('Network Error'), { code: 'ERR_NETWORK' });
+
+    function failRequests(failures: Record<string, Error>) {
+      apiClient.get.mockImplementation(
+        (_url: string, config: { params: { path: string } }) => {
+          const failure = failures[config.params.path];
+          return failure
+            ? Promise.reject(failure)
+            : Promise.resolve({ data: { audioUrl: SIGNED_URL } });
+        }
+      );
+    }
+
+    const requestsFor = (path: string) =>
+      apiClient.get.mock.calls.filter(([, config]) => config.params.path === path)
+        .length;
+
+    const fallbackEvents = () =>
+      (posthogClient.capture as jest.Mock).mock.calls.filter(
+        ([name]) => name === 'narration_voice_fallback'
+      );
+
+    it.each([403, 404])(
+      'sends one event and never re-requests the female file after a %i',
+      async (status) => {
+        failRequests({ [FEMALE]: httpError(status) });
+
+        await audioCacheService.getAudioSource(FEMALE, MALE);
+        const femaleRequests = requestsFor(FEMALE);
+        const second = await audioCacheService.getAudioSource(FEMALE, MALE);
+
+        expect(second).toEqual({ uri: MALE_URI });
+        expect(requestsFor(FEMALE)).toBe(femaleRequests);
+        expect(fallbackEvents()).toHaveLength(1);
+      }
+    );
+
+    it('sends one event when the same quest is preloaded three times', async () => {
+      failRequests({ [FEMALE]: httpError(403) });
+      const items = [{ primaryPath: FEMALE, fallbackPath: MALE }];
+
+      await audioCacheService.preloadAudio(items);
+      await audioCacheService.preloadAudio(items);
+      await audioCacheService.preloadAudio(items);
+
+      expect(fallbackEvents()).toHaveLength(1);
+    });
+
+    it('still knows the female file is missing after the index is reloaded', async () => {
+      failRequests({ [FEMALE]: httpError(403) });
+      await audioCacheService.getAudioSource(FEMALE, MALE);
+
+      const saved = (setItem as jest.Mock).mock.calls
+        .filter(([key]) => key === 'audio-cache-index')
+        .pop()?.[1];
+      // Round-trip through JSON, as real storage does.
+      const stored = JSON.parse(JSON.stringify(saved));
+      const service = audioCacheService as unknown as {
+        cache: Map<string, unknown>;
+        loadCacheIndex: () => Promise<void>;
+      };
+      service.cache.clear();
+      (getItem as jest.Mock).mockReturnValueOnce(stored);
+      await service.loadCacheIndex();
+      apiClient.get.mockClear();
+
+      await audioCacheService.getAudioSource(FEMALE, MALE);
+
+      expect(requestsFor(FEMALE)).toBe(0);
+    });
+
+    it('describes the fallback in the event', async () => {
+      failRequests({ [FEMALE]: httpError(403) });
+
+      await audioCacheService.getAudioSource(FEMALE, MALE);
+
+      expect(fallbackEvents()).toEqual([
+        [
+          'narration_voice_fallback',
+          {
+            path: FEMALE,
+            requested_voice: 'female',
+            fallback_voice: 'male',
+            failure_reason: 'http_403',
+            quest_id: 'quest-5a',
+          },
+        ],
+      ]);
+    });
+
+    it('returns null and sends no event when both voices are refused', async () => {
+      failRequests({ [FEMALE]: httpError(403), [MALE]: httpError(403) });
+
+      const result = await audioCacheService.getAudioSource(FEMALE, MALE);
+
+      expect(result).toBeNull();
+      expect(fallbackEvents()).toHaveLength(0);
+    });
+
+    it('saves nothing when both voices fail', async () => {
+      failRequests({ [FEMALE]: httpError(403), [MALE]: httpError(403) });
+
+      await audioCacheService.getAudioSource(FEMALE, MALE);
+      const femaleRequests = requestsFor(FEMALE);
+      await audioCacheService.getAudioSource(FEMALE, MALE);
+
+      expect(requestsFor(FEMALE)).toBe(femaleRequests * 2);
+      expect(setItem).not.toHaveBeenCalled();
+    });
+
+    it('requests the female file again after 24 hours, not before', async () => {
+      jest.useFakeTimers();
+      const start = new Date('2026-12-28T00:00:00.000Z').getTime();
+      jest.setSystemTime(start);
+      failRequests({ [FEMALE]: httpError(403) });
+      await audioCacheService.getAudioSource(FEMALE, MALE);
+      const femaleRequests = requestsFor(FEMALE);
+
+      jest.setSystemTime(start + DAY - 1);
+      await audioCacheService.getAudioSource(FEMALE, MALE);
+      expect(requestsFor(FEMALE)).toBe(femaleRequests);
+
+      jest.setSystemTime(start + DAY);
+      await audioCacheService.getAudioSource(FEMALE, MALE);
+      expect(requestsFor(FEMALE)).toBe(femaleRequests * 2);
+    });
+
+    it.each([
+      ['no HTTP response', networkError(), 'ERR_NETWORK'],
+      ['a server error', httpError(500), 'http_500'],
+    ])('does not remember a failure with %s', async (_label, error, reason) => {
+      failRequests({ [FEMALE]: error });
+
+      await audioCacheService.getAudioSource(FEMALE, MALE);
+      const femaleRequests = requestsFor(FEMALE);
+      await audioCacheService.getAudioSource(FEMALE, MALE);
+
+      expect(requestsFor(FEMALE)).toBe(femaleRequests * 2);
+      expect(fallbackEvents()).toHaveLength(2);
+      expect(fallbackEvents()[0][1]).toHaveProperty('failure_reason', reason);
+    });
+
+    it('falls back with an unknown reason when the server sends no link', async () => {
+      apiClient.get.mockImplementation(
+        (_url: string, config: { params: { path: string } }) =>
+          Promise.resolve({
+            data: config.params.path === FEMALE ? {} : { audioUrl: SIGNED_URL },
+          })
+      );
+
+      const result = await audioCacheService.getAudioSource(FEMALE, MALE);
+
+      expect(result).toEqual({ uri: MALE_URI });
+      expect(fallbackEvents()[0][1]).toHaveProperty(
+        'failure_reason',
+        'unknown'
+      );
+    });
+
+    it('still requests the female file of another quest', async () => {
+      const OTHER_FEMALE = 'storylines/vaedros/quest-6-female.mp3';
+      failRequests({ [FEMALE]: httpError(403) });
+      await audioCacheService.getAudioSource(FEMALE, MALE);
+
+      const result = await audioCacheService.getAudioSource(
+        OTHER_FEMALE,
+        'storylines/vaedros/quest-6.mp3'
+      );
+
+      expect(result).toEqual({
+        uri: `${CACHE_DIR}storylines_vaedros_quest_6_female_mp3.mp3`,
+      });
+    });
+
+    it('tries the female file when it is asked for without a fallback', async () => {
+      failRequests({ [FEMALE]: httpError(403) });
+      await audioCacheService.getAudioSource(FEMALE, MALE);
+      apiClient.get.mockClear();
+
+      await audioCacheService.getAudioSource(FEMALE);
+
+      expect(requestsFor(FEMALE)).toBeGreaterThan(0);
     });
   });
 
