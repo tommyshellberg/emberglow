@@ -21,7 +21,18 @@ interface AudioCacheEntry {
   audioPath: string;
   localUri?: string;
   signedUrl?: string;
+  // The server refused this file (403 or 404). Use the fallback until expiry.
+  unavailable?: boolean;
   expiresAt: number;
+}
+
+// A short code for analytics. Never the raw error message.
+function getFailureReason(error: unknown): string {
+  const { response, code } = error as {
+    response?: { status: number };
+    code?: string;
+  };
+  return response ? `http_${response.status}` : (code ?? 'unknown');
 }
 
 class AudioCacheService {
@@ -233,32 +244,27 @@ class AudioCacheService {
     }
   }
 
-  private async downloadToMemory(audioPath: string): Promise<string | null> {
-    try {
-      // Choose the appropriate client based on authentication state
-      const hasRegularToken = !!getToken();
-      const hasProvisionalToken = !!getItem('provisionalAccessToken');
-      const client = hasRegularToken
-        ? apiClient
-        : hasProvisionalToken
-          ? provisionalApiClient
-          : apiClient;
+  private async downloadToMemory(audioPath: string): Promise<string> {
+    // Choose the appropriate client based on authentication state
+    const hasRegularToken = !!getToken();
+    const hasProvisionalToken = !!getItem('provisionalAccessToken');
+    const client = hasRegularToken
+      ? apiClient
+      : hasProvisionalToken
+        ? provisionalApiClient
+        : apiClient;
 
-      // Get signed URL from server
-      const response = await client.get('/audio/file', {
-        params: { path: audioPath },
-      });
+    // Get signed URL from server
+    const response = await client.get('/audio/file', {
+      params: { path: audioPath },
+    });
 
-      if (!response.data.audioUrl) {
-        throw new Error('No audio URL received from server');
-      }
-
-      // Return the signed URL directly for in-memory playback
-      return response.data.audioUrl;
-    } catch (error) {
-      console.warn(`Failed to get audio URL for ${audioPath}:`, error);
-      return null;
+    if (!response.data.audioUrl) {
+      throw new Error('No audio URL received from server');
     }
+
+    // Return the signed URL directly for in-memory playback
+    return response.data.audioUrl;
   }
 
   async getAudioSource(
@@ -308,6 +314,10 @@ class AudioCacheService {
         console.log(`Using cached signed URL for ${actualPath}`);
         return { uri: cachedEntry.signedUrl };
       }
+
+      if (cachedEntry.unavailable && fallbackPath) {
+        return this.getAudioSource(fallbackPath);
+      }
     }
 
     // Try to download and cache the file
@@ -333,39 +343,72 @@ class AudioCacheService {
 
     // Fallback: try to get URL for in-memory playback
     console.log(`Falling back to in-memory playback for ${actualPath}`);
-    const memoryUri = await this.downloadToMemory(actualPath);
+    let memoryUri: string;
+    try {
+      memoryUri = await this.downloadToMemory(actualPath);
+    } catch (error) {
+      console.warn(`Failed to get audio URL for ${actualPath}:`, error);
+      return fallbackPath
+        ? this.useFallback(actualPath, fallbackPath, error)
+        : null;
+    }
 
-    if (memoryUri) {
-      // Cache the signed URL (without local file) for short-term reuse. The
-      // duration must stay below the server's S3 presign TTL (see
-      // SIGNED_URL_CACHE_DURATION) so we never hand back an expired signature.
-      const expiresAt = now + this.SIGNED_URL_CACHE_DURATION;
-      this.cache.set(cacheKey, {
-        audioPath: actualPath,
-        signedUrl: memoryUri,
-        expiresAt,
+    // Cache the signed URL (without local file) for short-term reuse. The
+    // duration must stay below the server's S3 presign TTL (see
+    // SIGNED_URL_CACHE_DURATION) so we never hand back an expired signature.
+    const expiresAt = now + this.SIGNED_URL_CACHE_DURATION;
+    this.cache.set(cacheKey, {
+      audioPath: actualPath,
+      signedUrl: memoryUri,
+      expiresAt,
+    });
+
+    // Save cache index to storage
+    this.saveCacheIndex();
+
+    return { uri: memoryUri };
+  }
+
+  // Female narration files are optional overlays on top of the always-present
+  // male set (see getNarrationPaths in audio-utils.ts). When a female variant
+  // cannot be fetched, play the male file instead. The fallback call passes no
+  // further fallback, so it cannot recurse.
+  private async useFallback(
+    audioPath: string,
+    fallbackPath: string,
+    error: unknown
+  ): Promise<{ uri: string } | null> {
+    console.warn(
+      `Narration file unavailable at ${audioPath}; falling back to ${fallbackPath}`
+    );
+    const source = await this.getAudioSource(fallbackPath);
+
+    // If the male file fails too, the problem is not the female file (e.g. no
+    // access), so report and remember nothing.
+    if (!source) {
+      return null;
+    }
+
+    const failureReason = getFailureReason(error);
+    posthogClient.capture('narration_voice_fallback', {
+      path: audioPath,
+      requested_voice: 'female',
+      fallback_voice: 'male',
+      failure_reason: failureReason,
+      quest_id: fallbackPath.split('/').pop()!.replace('.mp3', ''),
+    });
+
+    // Only a refusal is remembered. Network and server errors may pass.
+    if (failureReason === 'http_403' || failureReason === 'http_404') {
+      this.cache.set(audioPath, {
+        audioPath,
+        unavailable: true,
+        expiresAt: Date.now() + this.CACHE_DURATION,
       });
-
-      // Save cache index to storage
       this.saveCacheIndex();
-
-      return { uri: memoryUri };
     }
 
-    // Female narration files are optional overlays on top of the always-
-    // present male set (see getNarrationPaths in audio-utils.ts). When a
-    // female variant is missing from S3, degrade to the male file rather
-    // than failing playback. Single-level retry: the fallback call passes
-    // no further fallback, so a failing fallback cannot recurse.
-    if (fallbackPath) {
-      console.warn(
-        `Narration file unavailable at ${actualPath}; falling back to ${fallbackPath}`
-      );
-      posthogClient.capture('narration_voice_fallback', { path: actualPath });
-      return this.getAudioSource(fallbackPath);
-    }
-
-    return null;
+    return source;
   }
 
   private async manageCacheSize() {
