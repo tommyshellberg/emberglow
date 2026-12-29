@@ -262,7 +262,12 @@ describe('apiClient', () => {
         expect(refreshAccessToken).not.toHaveBeenCalled();
       });
 
-      it('should sign out when refresh fails', async () => {
+      it('does NOT sign out when the refresh throws (network/5xx) — the session may be fine', async () => {
+        // refreshAccessToken's contract (emberglow-server#70): it THROWS for
+        // indeterminate failures (network, 5xx) and only returns null after
+        // itself clearing tokens on a definitive 401. A throw here must not
+        // sign the user out — the TOKEN_REFRESH_EXHAUSTED escalation is the
+        // backstop if it keeps happening.
         (refreshAccessToken as jest.Mock).mockRejectedValue(
           new Error('Refresh failed')
         );
@@ -280,11 +285,7 @@ describe('apiClient', () => {
         await expect(responseInterceptor.onRejected(error)).rejects.toThrow(
           'Refresh failed'
         );
-        expect(signOut).toHaveBeenCalled();
-        expect(console.error).toHaveBeenCalledWith(
-          'Token refresh failed catastrophically:',
-          expect.any(Error)
-        );
+        expect(signOut).not.toHaveBeenCalled();
       });
 
       it('should sign out when refresh returns no token', async () => {
@@ -398,13 +399,21 @@ describe('apiClient', () => {
         } as AxiosError;
 
         const promise1 = responseInterceptor.onRejected(error1);
+        // Arrives while the refresh is in flight, so it waits in the queue
+        const promise2 = responseInterceptor.onRejected({
+          response: { status: 401 },
+          config: { url: '/test2', headers: {} },
+        } as AxiosError);
 
         // Reject the refresh
         const refreshError = new Error('Refresh failed');
         refreshReject!(refreshError);
 
-        await expect(promise1).rejects.toThrow('Refresh failed');
-        expect(signOut).toHaveBeenCalled();
+        await expect(promise1).rejects.toBe(refreshError);
+        await expect(promise2).rejects.toBe(refreshError);
+        // Queued requests fail, but an indeterminate refresh error must not
+        // end the session (see the network/5xx test above).
+        expect(signOut).not.toHaveBeenCalled();
       });
 
       describe('provisional users', () => {
@@ -463,9 +472,9 @@ describe('apiClient', () => {
 
           // toBe, not toEqual: identity is what proves the guard returned early
           // rather than constructing its own error.
-          await expect(
-            responseInterceptor.onRejected(original)
-          ).rejects.toBe(original);
+          await expect(responseInterceptor.onRejected(original)).rejects.toBe(
+            original
+          );
 
           // The escalation would end in a `cancelable: false` alert whose only
           // button calls signOut(), clearing the provisional keys and destroying
@@ -525,9 +534,9 @@ describe('apiClient', () => {
             config: { url: '/users/me', headers: {} },
           } as AxiosError;
 
-          await expect(
-            responseInterceptor.onRejected(original)
-          ).rejects.toBe(original);
+          await expect(responseInterceptor.onRejected(original)).rejects.toBe(
+            original
+          );
 
           expect(endProvisionalSession).toHaveBeenCalled();
           // endProvisionalSession does its own (ordered) sign-out; the
@@ -548,9 +557,9 @@ describe('apiClient', () => {
             config: { url: '/users/me', headers: {} },
           } as AxiosError;
 
-          await expect(
-            responseInterceptor.onRejected(original)
-          ).rejects.toBe(original);
+          await expect(responseInterceptor.onRejected(original)).rejects.toBe(
+            original
+          );
 
           expect(endProvisionalSession).not.toHaveBeenCalled();
           expect(signOut).not.toHaveBeenCalled();
