@@ -484,7 +484,6 @@ export const refreshAccessToken =
     try {
       console.log('refreshing access token');
       const refreshToken = tokenService.getRefreshToken();
-      console.log('refreshToken', refreshToken);
       if (!refreshToken) {
         return null;
       }
@@ -496,7 +495,6 @@ export const refreshAccessToken =
       // The server now returns nested tokens consistently:
       // { access: { token, expires }, refresh: { token, expires } }
       const newTokens: tokenService.AuthTokens = response.data;
-      console.log('newTokens', newTokens);
       tokenService.storeTokens(newTokens);
       return newTokens;
     } catch (error) {
