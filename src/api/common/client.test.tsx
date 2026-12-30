@@ -416,6 +416,26 @@ describe('apiClient', () => {
         expect(signOut).not.toHaveBeenCalled();
       });
 
+      it('never escalates or signs out however many refreshes throw in a row', async () => {
+        const refreshError = new Error('Request failed with status code 503');
+        (refreshAccessToken as jest.Mock).mockRejectedValue(refreshError);
+
+        // Well past the 3-attempt limit, as TanStack Query's retries would be
+        for (let i = 0; i < 8; i++) {
+          // Rejecting with the refresh error itself, not
+          // TOKEN_REFRESH_EXHAUSTED, is what shows no alert was raised
+          await expect(
+            responseInterceptor.onRejected({
+              response: { status: 401 },
+              config: { url: `/retry-${i}`, headers: {} },
+            } as AxiosError)
+          ).rejects.toBe(refreshError);
+        }
+
+        expect(refreshAccessToken).toHaveBeenCalledTimes(8);
+        expect(signOut).not.toHaveBeenCalled();
+      });
+
       describe('provisional users', () => {
         // MAX_REFRESH_ATTEMPTS in client.tsx. Not exported, so it is duplicated
         // here; if it changes, this helper stops exhausting and the tests below
@@ -425,11 +445,10 @@ describe('apiClient', () => {
         // Burn the refresh budget so the NEXT 401 takes the exhaustion branch.
         // Fails BOTH refresh paths: a provisional caller burns attempts via
         // refreshProvisionalTokens ('error' keeps the session alive), a
-        // full-account caller via refreshAccessToken.
+        // full-account caller via refreshAccessToken resolving null. A THROWN
+        // refresh error does not use up the budget.
         const exhaustRefreshBudget = async () => {
-          (refreshAccessToken as jest.Mock).mockRejectedValue(
-            new Error('Refresh failed')
-          );
+          (refreshAccessToken as jest.Mock).mockResolvedValue(null);
           (refreshProvisionalTokens as jest.Mock).mockResolvedValue({
             status: 'error',
           });

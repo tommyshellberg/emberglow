@@ -279,9 +279,12 @@ apiClient.interceptors.response.use(
         // refresh token's validity (a definitive 401 comes back as `null`
         // AFTER the tokens were cleared, via the branch above). Signing out
         // here logged real users out for a tunnel or a Render cold start
-        // (emberglow-server#70). The retry budget and the
-        // TOKEN_REFRESH_EXHAUSTED escalation remain the backstop if the
-        // failure persists.
+        // (emberglow-server#70).
+        //
+        // For the same reason it must not use up the retry budget. TanStack
+        // Query retries a failed load after 1, 2 and 4s, so a short outage
+        // would exhaust it and show an alert whose only button signs out.
+        refreshAttempts = 0;
         return Promise.reject(refreshError);
       } finally {
         isRefreshing = false;

@@ -1,3 +1,5 @@
+import { inspect } from 'util';
+
 import { endProvisionalSession, signIn } from '@/lib/auth';
 import {
   ProvisionalRefreshUnavailable,
@@ -1148,6 +1150,77 @@ describe('auth.ts', () => {
         response: { status: 503 },
       });
       expect(tokenService.removeTokens).not.toHaveBeenCalled();
+    });
+
+    it.each([403, 429])('keeps tokens and rethrows on a %i', async (status) => {
+      (tokenService.getRefreshToken as jest.Mock).mockReturnValue(
+        'old-refresh-token'
+      );
+      (authClient.post as jest.Mock).mockRejectedValue({
+        response: { status },
+      });
+
+      await expect(refreshAccessToken()).rejects.toMatchObject({
+        response: { status },
+      });
+      expect(tokenService.removeTokens).not.toHaveBeenCalled();
+    });
+
+    describe('console output', () => {
+      // Everything written to any console method, with nested objects expanded
+      // the way a debugger would show them.
+      const consoleOutput = () =>
+        inspect(
+          [console.log, console.error, console.warn, console.info].map(
+            (method) => (method as jest.Mock).mock.calls
+          ),
+          { depth: Infinity, maxStringLength: Infinity }
+        );
+
+      beforeEach(() => {
+        jest.spyOn(console, 'warn').mockImplementation(() => {});
+        jest.spyOn(console, 'info').mockImplementation(() => {});
+        (tokenService.getRefreshToken as jest.Mock).mockReturnValue(
+          'secret-old-refresh'
+        );
+      });
+
+      it('contains no token when the refresh succeeds', async () => {
+        (authClient.post as jest.Mock).mockResolvedValue({
+          data: {
+            access: { token: 'secret-new-access', expires: '2025-01-02' },
+            refresh: { token: 'secret-new-refresh', expires: '2025-02-02' },
+          },
+        });
+
+        await refreshAccessToken();
+
+        expect(consoleOutput()).not.toContain('secret-');
+      });
+
+      it.each([401, 503])(
+        'contains no token when the refresh fails with a %i',
+        async (status) => {
+          // Axios puts the request body on error.config, and the same object
+          // on error.response.config.
+          const config = {
+            data: JSON.stringify({ refreshToken: 'secret-old-refresh' }),
+          };
+          (authClient.post as jest.Mock).mockRejectedValue(
+            Object.assign(new Error('Request failed'), {
+              config,
+              response: { status, config },
+            })
+          );
+
+          const thrown = await refreshAccessToken().catch((error) => error);
+          // Callers log whatever is thrown, so check that too
+          console.error(thrown);
+
+          expect(consoleOutput()).toContain('Error refreshing token');
+          expect(consoleOutput()).not.toContain('secret-');
+        }
+      );
     });
   });
 

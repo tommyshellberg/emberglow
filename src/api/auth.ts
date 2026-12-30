@@ -498,6 +498,12 @@ export const refreshAccessToken =
       tokenService.storeTokens(newTokens);
       return newTokens;
     } catch (error) {
+      // Axios keeps the request body, which holds the refresh token, on the
+      // error. This function and its callers log the error, so drop it first.
+      const config = (error as { config?: { data?: unknown } })?.config;
+      if (config) {
+        config.data = undefined;
+      }
       console.error('Error refreshing token:', error);
       // Only a 401 from /auth/refresh-tokens proves the refresh token itself
       // is dead — that's the one case where clearing is correct. A network
