@@ -95,7 +95,8 @@ export const getUserDetails = async (): Promise<UserDetails> => {
   } catch (error) {
     console.error('Error fetching user details:', error);
     // Note: The apiClient interceptor already handles 401 errors and token refresh failures
-    // If token refresh fails, the interceptor calls signOut() which clears auth state
+    // If the server rejects the refresh token, the interceptor calls signOut().
+    // A refresh that fails for another reason (network, 5xx) only rejects.
     // No additional handling needed here to avoid dependency cycles
     throw error;
   }

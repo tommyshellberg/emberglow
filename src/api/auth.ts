@@ -484,7 +484,6 @@ export const refreshAccessToken =
     try {
       console.log('refreshing access token');
       const refreshToken = tokenService.getRefreshToken();
-      console.log('refreshToken', refreshToken);
       if (!refreshToken) {
         return null;
       }
@@ -496,14 +495,30 @@ export const refreshAccessToken =
       // The server now returns nested tokens consistently:
       // { access: { token, expires }, refresh: { token, expires } }
       const newTokens: tokenService.AuthTokens = response.data;
-      console.log('newTokens', newTokens);
       tokenService.storeTokens(newTokens);
       return newTokens;
     } catch (error) {
+      // Axios keeps the request body, which holds the refresh token, on the
+      // error. This function and its callers log the error, so drop it first.
+      const config = (error as { config?: { data?: unknown } })?.config;
+      if (config) {
+        config.data = undefined;
+      }
       console.error('Error refreshing token:', error);
-      // If refresh fails, clear tokens
-      tokenService.removeTokens();
-      return null;
+      // Only a 401 from /auth/refresh-tokens proves the refresh token itself
+      // is dead — that's the one case where clearing is correct. A network
+      // failure or 5xx says nothing about the token; clearing there signed
+      // real users out for a tunnel or a Render cold-start timeout
+      // (emberglow-server#70). Same discrimination refreshProvisionalTokens
+      // makes below. Rethrow so the caller can tell the two apart: null means
+      // "definitively dead, tokens cleared", a throw means "try again later".
+      const status = (error as { response?: { status?: number } })?.response
+        ?.status;
+      if (status === 401) {
+        tokenService.removeTokens();
+        return null;
+      }
+      throw error;
     }
   };
 

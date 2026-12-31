@@ -1,3 +1,5 @@
+import { inspect } from 'util';
+
 import { endProvisionalSession, signIn } from '@/lib/auth';
 import {
   ProvisionalRefreshUnavailable,
@@ -1102,22 +1104,132 @@ describe('auth.ts', () => {
       expect(result).toBeNull();
     });
 
-    it('should clear tokens and return null on refresh error', async () => {
-      const error = new Error('Refresh failed');
+    it('clears tokens and returns null when the server rejects the refresh token (401)', async () => {
       (tokenService.getRefreshToken as jest.Mock).mockReturnValue(
         'old-refresh-token'
       );
-      (tokenService.removeTokens as jest.Mock).mockImplementation(() => {}); // Reset to not throw
-      (authClient.post as jest.Mock).mockRejectedValue(error);
+      (tokenService.removeTokens as jest.Mock).mockImplementation(() => {});
+      (authClient.post as jest.Mock).mockRejectedValue({
+        response: { status: 401 },
+      });
 
       const result = await refreshAccessToken();
 
-      expect(console.error).toHaveBeenCalledWith(
-        'Error refreshing token:',
-        error
-      );
       expect(tokenService.removeTokens).toHaveBeenCalled();
       expect(result).toBeNull();
+    });
+
+    it('keeps tokens and rethrows on a network error', async () => {
+      // A refresh that dies in transit says NOTHING about the refresh
+      // token's validity. Destroying the tokens here signed real users out
+      // for a tunnel or a Render cold-start timeout (emberglow-server#70).
+      const error = new Error('timeout of 10000ms exceeded');
+      (tokenService.getRefreshToken as jest.Mock).mockReturnValue(
+        'old-refresh-token'
+      );
+      (tokenService.removeTokens as jest.Mock).mockImplementation(() => {});
+      (authClient.post as jest.Mock).mockRejectedValue(error);
+
+      await expect(refreshAccessToken()).rejects.toThrow(
+        'timeout of 10000ms exceeded'
+      );
+      expect(tokenService.removeTokens).not.toHaveBeenCalled();
+    });
+
+    it('keeps tokens and rethrows on a server error (5xx)', async () => {
+      (tokenService.getRefreshToken as jest.Mock).mockReturnValue(
+        'old-refresh-token'
+      );
+      (tokenService.removeTokens as jest.Mock).mockImplementation(() => {});
+      (authClient.post as jest.Mock).mockRejectedValue({
+        response: { status: 503 },
+        message: 'Service Unavailable',
+      });
+
+      await expect(refreshAccessToken()).rejects.toMatchObject({
+        response: { status: 503 },
+      });
+      expect(tokenService.removeTokens).not.toHaveBeenCalled();
+    });
+
+    it.each([403, 429])('keeps tokens and rethrows on a %i', async (status) => {
+      (tokenService.getRefreshToken as jest.Mock).mockReturnValue(
+        'old-refresh-token'
+      );
+      (authClient.post as jest.Mock).mockRejectedValue({
+        response: { status },
+      });
+
+      await expect(refreshAccessToken()).rejects.toMatchObject({
+        response: { status },
+      });
+      expect(tokenService.removeTokens).not.toHaveBeenCalled();
+    });
+
+    describe('console output', () => {
+      // Everything written to any console method, with nested objects expanded
+      // the way a debugger would show them.
+      const consoleOutput = () =>
+        inspect(
+          [console.log, console.error, console.warn, console.info].map(
+            (method) => (method as jest.Mock).mock.calls
+          ),
+          { depth: Infinity, maxStringLength: Infinity }
+        );
+
+      beforeEach(() => {
+        jest.spyOn(console, 'warn').mockImplementation(() => {});
+        jest.spyOn(console, 'info').mockImplementation(() => {});
+        (tokenService.getRefreshToken as jest.Mock).mockReturnValue(
+          'secret-old-refresh'
+        );
+      });
+
+      it('contains no token when the refresh succeeds', async () => {
+        (authClient.post as jest.Mock).mockResolvedValue({
+          data: {
+            access: { token: 'secret-new-access', expires: '2025-01-02' },
+            refresh: { token: 'secret-new-refresh', expires: '2025-02-02' },
+          },
+        });
+
+        await refreshAccessToken();
+
+        expect(consoleOutput()).not.toContain('secret-');
+      });
+
+      it.each([401, 503])(
+        'contains no token when the refresh fails with a %i',
+        async (status) => {
+          // Axios puts the request body on error.config, and the same object
+          // on error.response.config.
+          const config = {
+            data: JSON.stringify({ refreshToken: 'secret-old-refresh' }),
+          };
+          (authClient.post as jest.Mock).mockRejectedValue(
+            Object.assign(new Error('Request failed'), {
+              config,
+              response: { status, config },
+            })
+          );
+
+          // Read the arguments at the moment of the call, so that removing the
+          // token after logging does not pass
+          const logged: string[] = [];
+          (console.error as jest.Mock).mockImplementation((...args) => {
+            logged.push(
+              inspect(args, { depth: Infinity, maxStringLength: Infinity })
+            );
+          });
+
+          const thrown = await refreshAccessToken().catch((error) => error);
+          // Callers log whatever is thrown, so check that too
+          console.error(thrown);
+
+          expect(logged.join()).toContain('Error refreshing token');
+          expect(logged.join()).not.toContain('secret-');
+        }
+      );
     });
   });
 
