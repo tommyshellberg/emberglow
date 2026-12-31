@@ -265,9 +265,8 @@ describe('apiClient', () => {
       it('does NOT sign out when the refresh throws (network/5xx) — the session may be fine', async () => {
         // refreshAccessToken's contract (emberglow-server#70): it THROWS for
         // indeterminate failures (network, 5xx) and only returns null after
-        // itself clearing tokens on a definitive 401. A throw here must not
-        // sign the user out — the TOKEN_REFRESH_EXHAUSTED escalation is the
-        // backstop if it keeps happening.
+        // itself clearing tokens on a 401. A throw here must not sign the
+        // user out, however often it happens.
         (refreshAccessToken as jest.Mock).mockRejectedValue(
           new Error('Refresh failed')
         );
@@ -286,6 +285,10 @@ describe('apiClient', () => {
           'Refresh failed'
         );
         expect(signOut).not.toHaveBeenCalled();
+        expect(console.error).toHaveBeenCalledWith(
+          'Token refresh failed:',
+          expect.any(Error)
+        );
       });
 
       it('should sign out when refresh returns no token', async () => {

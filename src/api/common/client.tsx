@@ -276,7 +276,7 @@ apiClient.interceptors.response.use(
 
         // A THROW from refreshAccessToken means the failure was
         // indeterminate — network, 5xx, timeout — and says nothing about the
-        // refresh token's validity (a definitive 401 comes back as `null`
+        // refresh token's validity (a 401 comes back as `null`
         // AFTER the tokens were cleared, via the branch above). Signing out
         // here logged real users out for a tunnel or a Render cold start
         // (emberglow-server#70).

@@ -1213,12 +1213,21 @@ describe('auth.ts', () => {
             })
           );
 
+          // Read the arguments at the moment of the call, so that removing the
+          // token after logging does not pass
+          const logged: string[] = [];
+          (console.error as jest.Mock).mockImplementation((...args) => {
+            logged.push(
+              inspect(args, { depth: Infinity, maxStringLength: Infinity })
+            );
+          });
+
           const thrown = await refreshAccessToken().catch((error) => error);
           // Callers log whatever is thrown, so check that too
           console.error(thrown);
 
-          expect(consoleOutput()).toContain('Error refreshing token');
-          expect(consoleOutput()).not.toContain('secret-');
+          expect(logged.join()).toContain('Error refreshing token');
+          expect(logged.join()).not.toContain('secret-');
         }
       );
     });
